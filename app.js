@@ -8,6 +8,7 @@ const $=s=>document.querySelector(s);
 const stage=$('#stage'),wrap=$('#stageWrap'),slidesList=$('#slidesList'),emptyHint=$('#emptyHint'),saveStatus=$('#saveStatus'),projectName=$('#projectName'),svg=$('#connections');
 let deferredPrompt=null;
 const history={undo:[],redo:[],limit:50,suspended:false};
+function markSaved(){if(saveStatus)saveStatus.textContent='✓ Salvo neste aparelho · '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}
 function snapshot(){return JSON.stringify({projectName:projectName?.value||state.projectName,slides:state.slides,active:state.active})}
 function checkpoint(){
   if(history.suspended)return;
@@ -80,7 +81,7 @@ function loadProject(id){
   projectId=p.id;localStorage.setItem(ACTIVE_PROJECT_KEY,projectId);
   state.projectName=p.name||'Novo projeto';state.slides=p.slides||[];state.active=Math.min(p.active||0,Math.max(0,state.slides.length-1));
   state.selected=null;state.tool='select';state.zoom=1;state.connectFrom=null;
-  normalize();projectName.value=state.projectName;history.undo=[];history.redo=[];render();renderProjects();updateHistoryButtons();saveStatus.innerHTML='☁ <span>Salvo automaticamente</span>';
+  normalize();projectName.value=state.projectName;history.undo=[];history.redo=[];render();renderProjects();updateHistoryButtons();markSaved();
   requestAnimationFrame(()=>requestAnimationFrame(()=>{
     if(current()?.items?.length){
       fitView();
@@ -105,7 +106,7 @@ function save(){
     const payload={id:projectId,name:state.projectName,createdAt:idx>=0?(lib[idx].createdAt||Date.now()):Date.now(),updatedAt:Date.now(),active:state.active,slides:state.slides};
     if(idx>=0)lib[idx]=payload;else lib.unshift(payload);
     writeLibrary(lib);
-    saveStatus.innerHTML='☁ <span>Salvo automaticamente</span>';
+    markSaved();
     renderProjects();
   } catch (error) {
     console.error('BOARD: falha ao salvar projeto localmente', error);
@@ -180,11 +181,58 @@ function render(){
       remove.onclick=e=>{e.stopPropagation();deleteSlide(i)};
       el.appendChild(remove);
     }
+    const ren=document.createElement('button');
+    ren.className='slide-rename';ren.type='button';ren.textContent='✎';
+    ren.title='Renomear página';ren.setAttribute('aria-label','Renomear página '+slide.name);
+    ren.onclick=e=>{e.stopPropagation();renameSlide(i)};
+    el.appendChild(ren);
+    const actions=document.createElement('div');actions.className='slide-actions';
+    const mkAction=(label,title,fn,disabled)=>{
+      const b=document.createElement('button');
+      b.type='button';b.textContent=label;b.title=title;b.setAttribute('aria-label',title+': '+slide.name);
+      b.disabled=!!disabled;
+      b.onclick=e=>{e.stopPropagation();fn()};
+      return b;
+    };
+    const left=mkAction('◀','Mover página pra esquerda',()=>moveSlide(i,-1),i===0);
+    left.className='slide-move';
+    const dup=mkAction('⧉ Duplicar','Duplicar página com tudo dentro',()=>duplicateSlide(i),false);
+    dup.className='slide-dup';
+    const right=mkAction('▶','Mover página pra direita',()=>moveSlide(i,1),i===state.slides.length-1);
+    right.className='slide-move';
+    actions.append(left,dup,right);
+    el.appendChild(actions);
     el.onclick=()=>{state.active=i;state.selected=null;state.connectFrom=null;render();save()};
     el.ondblclick=()=>renameSlide(i);
     slidesList.appendChild(el);
   });
+  updatePageBar();
   $('#zoomLabel').textContent=Math.round(state.zoom*100)+'%';
+}
+function goToSlide(i){
+  if(i<0||i>=state.slides.length||i===state.active)return;
+  state.active=i;state.selected=null;state.connectFrom=null;render();save();
+}
+function updatePageBar(){
+  let bar=document.getElementById('pageBar');
+  if(!bar){
+    bar=document.createElement('div');bar.id='pageBar';bar.className='page-bar';
+    bar.innerHTML='<button type="button" id="pagePrev" aria-label="Página anterior">‹</button>'
+      +'<button type="button" id="pageLabel" title="Toque pra renomear esta página"></button>'
+      +'<button type="button" id="pageNext" aria-label="Próxima página">›</button>'
+      +'<button type="button" id="pageDup" aria-label="Duplicar esta página" title="Duplicar esta página">⧉</button>'
+      +'<button type="button" id="pageAdd" aria-label="Nova página" title="Nova página">＋</button>';
+    document.body.appendChild(bar);
+    bar.querySelector('#pagePrev').onclick=()=>goToSlide(state.active-1);
+    bar.querySelector('#pageNext').onclick=()=>goToSlide(state.active+1);
+    bar.querySelector('#pageLabel').onclick=()=>renameSlide(state.active);
+    bar.querySelector('#pageDup').onclick=()=>duplicateSlide(state.active);
+    bar.querySelector('#pageAdd').onclick=()=>addSlide();
+  }
+  const slide=current();if(!slide)return;
+  bar.querySelector('#pageLabel').textContent=(state.active+1)+'/'+state.slides.length+' · '+slide.name+' ✎';
+  bar.querySelector('#pagePrev').disabled=state.active<=0;
+  bar.querySelector('#pageNext').disabled=state.active>=state.slides.length-1;
 }
 function renderItem(item){
   const el=document.createElement('div');
@@ -212,7 +260,7 @@ function renderItem(item){
     text.textContent=item.text||'Nova ideia';
     text.onclick=e=>{e.stopPropagation();showSelection(item)};
     text.onfocus=()=>{if(!el.classList.contains('editing'))checkpoint();showSelection(item);el.classList.add('editing')};
-    text.oninput=()=>{item.text=text.innerText;saveStatus.innerHTML='☁ <span>Salvando…</span>';refreshSmartTotals()};
+    text.oninput=()=>{item.text=text.innerText;saveStatus.textContent='Salvando…';refreshSmartTotals()};
     text.onblur=()=>{item.text=text.innerText.trim()||'Nova ideia';text.contentEditable='false';el.classList.remove('editing');save();};
     text.onkeydown=e=>{
       if(e.key==='Escape'){e.preventDefault();text.blur();}
@@ -268,7 +316,7 @@ function positionFormatBar(){
   const el=stage.querySelector(`[data-id="${state.selected}"]`);if(!el){bar.hidden=true;return}
   const r=el.getBoundingClientRect();bar.hidden=false;
   const width=bar.offsetWidth||330;
-  let left=r.left+r.width/2-width/2;left=Math.max(96,Math.min(window.innerWidth-width-18,left));
+  let left=r.left+r.width/2-width/2;left=Math.max(8,Math.min(window.innerWidth-width-8,left));
   let top=r.top-48;if(top<76)top=r.bottom+10;
   bar.style.left=left+'px';bar.style.top=top+'px';
 }
@@ -354,7 +402,7 @@ function makeDraggable(el,item){
   el.onpointerdown=e=>{
     if(e.target.closest('.node-plus,.item-delete')||el.classList.contains('editing')||state.tool==='connect')return;
     const r=stage.getBoundingClientRect();
-    drag={dx:(e.clientX-r.left)/state.zoom-item.x,dy:(e.clientY-r.top)/state.zoom-item.y};
+    drag={dx:(e.clientX-r.left)/state.zoom-item.x,dy:(e.clientY-r.top)/state.zoom-item.y,sx:e.clientX,sy:e.clientY};
     moved=false;el.setPointerCapture(e.pointerId);
   };
   const handle=el.querySelector('.drag-handle');
@@ -363,11 +411,11 @@ function makeDraggable(el,item){
       if(state.tool==='connect')return;
       e.stopPropagation();
       const r=stage.getBoundingClientRect();
-      drag={dx:(e.clientX-r.left)/state.zoom-item.x,dy:(e.clientY-r.top)/state.zoom-item.y};
+      drag={dx:(e.clientX-r.left)/state.zoom-item.x,dy:(e.clientY-r.top)/state.zoom-item.y,sx:e.clientX,sy:e.clientY};
       moved=false;handle.setPointerCapture(e.pointerId);
     };
     handle.onpointermove=e=>{
-      if(!drag)return;moved=true;
+      if(!drag)return;if(!moved&&Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy)<6)return;moved=true;
       const r=stage.getBoundingClientRect();
       item.x=Math.max(0,(e.clientX-r.left)/state.zoom-drag.dx);item.y=Math.max(0,(e.clientY-r.top)/state.zoom-drag.dy);
       el.style.left=item.x+'px';el.style.top=item.y+'px';renderConnections();
@@ -375,7 +423,7 @@ function makeDraggable(el,item){
     handle.onpointerup=()=>{if(drag){drag=null;if(moved){save();render()}}};
   }
   el.onpointermove=e=>{
-    if(!drag)return;moved=true;
+    if(!drag)return;if(!moved&&Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy)<6)return;moved=true;
     const r=stage.getBoundingClientRect();
     item.x=Math.max(0,(e.clientX-r.left)/state.zoom-drag.dx);item.y=Math.max(0,(e.clientY-r.top)/state.zoom-drag.dy);
     el.style.left=item.x+'px';el.style.top=item.y+'px';renderConnections();
@@ -473,27 +521,54 @@ $('#mindMapBtn').onclick=createMindMap;$('#newMindMapBtn').onclick=createMindMap
 $('#newBlockBtn').onclick=()=>{const it=addItem('rect',300+wrap.scrollLeft/state.zoom,200+wrap.scrollTop/state.zoom);requestAnimationFrame(()=>beginEdit(stage.querySelector(`[data-id="${it.id}"]`),it))};
 $('#emptyNoteBtn').onclick=()=>{const it=addItem('note',320,240);requestAnimationFrame(()=>beginEdit(stage.querySelector(`[data-id="${it.id}"]`),it))};
 $('#deleteBtn').onclick=clearCurrentPage;
-function addSlide(){checkpoint();state.slides.push({id:uid(),name:`Página ${state.slides.length+1}`,items:[],connections:[]});state.active=state.slides.length-1;state.selected=null;render();save()}
+function addSlide(){checkpoint();let n=state.slides.length+1;while(state.slides.some(s=>s.name==='Página '+n))n++;state.slides.push({id:uid(),name:'Página '+n,items:[],connections:[]});state.active=state.slides.length-1;state.selected=null;render();save()}
 $('#addSlideBtn').onclick=addSlide;$('#newPageBtn').onclick=addSlide;
+function duplicateSlide(i){
+  const src=state.slides[i];if(!src)return;
+  checkpoint();
+  const copy=JSON.parse(JSON.stringify(src));
+  copy.id=uid();
+  const idMap=new Map();
+  copy.items=(copy.items||[]).map(item=>{const nid=uid();idMap.set(item.id,nid);return {...item,id:nid}});
+  copy.connections=(copy.connections||[])
+    .filter(c=>idMap.has(c.from)&&idMap.has(c.to))
+    .map(c=>({...c,id:uid(),from:idMap.get(c.from),to:idMap.get(c.to)}));
+  let name=src.name+' (cópia)',n=2;
+  while(state.slides.some(s=>s.name===name)){name=src.name+' (cópia '+n+')';n++}
+  copy.name=name;
+  state.slides.splice(i+1,0,copy);
+  state.active=i+1;state.selected=null;state.connectFrom=null;
+  render();save();
+}
+function moveSlide(i,dir){
+  const j=i+dir;
+  if(j<0||j>=state.slides.length)return;
+  checkpoint();
+  const moved=state.slides.splice(i,1)[0];
+  state.slides.splice(j,0,moved);
+  if(state.active===i)state.active=j;
+  else if(state.active===j)state.active=i;
+  render();save();
+}
 function renameSlide(i){const n=prompt('Nome da página:',state.slides[i].name);if(n&&n.trim()){checkpoint();state.slides[i].name=n.trim();render();save()}}
 function showBanner(msg){hideBanner();const el=document.createElement('div');el.id='connectBanner';el.className='connect-banner';el.textContent=msg;document.body.appendChild(el)}
 function hideBanner(){document.querySelector('#connectBanner')?.remove()}
 function togglePresent(){document.body.classList.toggle('presenting');$('#presentBtn').innerHTML=document.body.classList.contains('presenting')?'✕ <span>Sair</span>':'▶ <span>Apresentar</span>'}
 $('#presentBtn').onclick=togglePresent;
 document.addEventListener('keydown',e=>{
-  const editing=document.activeElement?.isContentEditable;
+  const editing=document.activeElement?.isContentEditable||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName);
   const mod=e.ctrlKey||e.metaKey;
   if(mod&&e.key.toLowerCase()==='z'&&!e.shiftKey&&!editing){e.preventDefault();undo();return}
   if((mod&&e.key.toLowerCase()==='y'||mod&&e.shiftKey&&e.key.toLowerCase()==='z')&&!editing){e.preventDefault();redo();return}
   if(mod&&e.key.toLowerCase()==='d'&&state.selected&&!editing){e.preventDefault();duplicateSelected();return}
-  if((e.key==='Delete'||e.key==='Backspace')&&!editing&&document.activeElement!==projectName)deleteSelected();
+  if((e.key==='Delete'||e.key==='Backspace')&&!editing)deleteSelected();
   if(e.key==='Escape'){if(document.body.classList.contains('presenting'))togglePresent();setTool('select')}
   if(e.key==='Enter'&&state.selected&&!editing){
     const item=current().items.find(i=>i.id===state.selected),el=stage.querySelector(`[data-id="${state.selected}"]`);if(item&&el)beginEdit(el,item)
   }
 });
 projectName.onfocus=()=>checkpoint();
-projectName.oninput=()=>{saveStatus.innerHTML='☁ <span>Salvando…</span>';clearTimeout(projectName._t);projectName._t=setTimeout(save,250)};
+projectName.oninput=()=>{saveStatus.textContent='Salvando…';clearTimeout(projectName._t);projectName._t=setTimeout(save,250)};
 function applyTheme(theme){document.documentElement.dataset.theme=theme;$('#themeBtn').textContent=theme==='dark'?'☀':'☾';localStorage.setItem(THEME_KEY,theme)}
 applyTheme(localStorage.getItem(THEME_KEY)||'light');$('#themeBtn').onclick=()=>applyTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
 function setZoom(z){state.zoom=Math.max(.55,Math.min(1.6,z));render();setTimeout(positionFormatBar,0)}
@@ -531,6 +606,7 @@ function addTemplateCard(text,x,y,color){
   const item={id:uid(),type:'rect',text,x,y,color,bold:true,fontSize:16};current().items.push(item);return item;
 }
 function applyTemplate(type){
+  if(current().items.length&&!confirm('Aplicar este modelo apaga os blocos desta página. Dá pra desfazer no botão Desfazer. Continuar?'))return;
   checkpoint();
   current().items=[];current().connections=[];
   const cx=Math.max(420,Math.round(wrap.scrollLeft/state.zoom+wrap.clientWidth/(2*state.zoom)));
@@ -559,7 +635,35 @@ document.querySelectorAll('[data-close-templates]').forEach(x=>x.onclick=closeTe
 document.querySelectorAll('[data-template]').forEach(x=>x.onclick=()=>applyTemplate(x.dataset.template));
 
 $('#imageBtn').onclick=()=>$('#imageInput').click();
-$('#imageInput').onchange=e=>{const f=e.target.files?.[0];if(!f)return;const reader=new FileReader();reader.onload=()=>{current().items.push({id:uid(),type:'image',src:reader.result,x:300+wrap.scrollLeft/state.zoom,y:200+wrap.scrollTop/state.zoom});render();save()};reader.readAsDataURL(f);e.target.value=''};
+async function shrinkImage(file){
+  // Foto grande entra reduzida (max 1600px, JPEG) pra nao estourar o
+  // armazenamento deste aparelho; foto pequena ou PNG leve entra como veio.
+  const original=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(file)});
+  if(file.size<=400*1024)return original;
+  try{
+    const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=original});
+    const scale=Math.min(1,1600/Math.max(img.naturalWidth,img.naturalHeight));
+    if(scale>=1&&file.type==='image/jpeg')return original;
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+    canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+    const ctx=canvas.getContext('2d');ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(img,0,0,canvas.width,canvas.height);
+    const out=canvas.toDataURL('image/jpeg',.82);
+    return out.length<original.length?out:original;
+  }catch(e){return original}
+}
+$('#imageInput').onchange=async e=>{
+  const f=e.target.files?.[0];e.target.value='';if(!f)return;
+  if(!/^image\//.test(f.type)){saveStatus.textContent='⚠ Isso não é uma imagem — escolha uma foto';return}
+  saveStatus.textContent='Preparando a foto…';
+  try{
+    const src=await shrinkImage(f);
+    checkpoint();
+    current().items.push({id:uid(),type:'image',src,x:300+wrap.scrollLeft/state.zoom,y:200+wrap.scrollTop/state.zoom});
+    render();save();
+  }catch(err){saveStatus.textContent='⚠ Não consegui abrir essa foto — tente outra'}
+};
 
 
 function renderProjects(){
@@ -582,8 +686,9 @@ function renderProjects(){
 function openProjects(){renderProjects();$('#projectsModal').hidden=false}
 function closeProjects(){$('#projectsModal').hidden=true}
 function createProject(){
+  const name=prompt('Nome do novo projeto:','Novo projeto');
+  if(name===null)return;
   save();
-  const name=prompt('Nome do novo projeto:','Novo projeto')||'Novo projeto';
   const p=blankProject(name.trim()||'Novo projeto');const lib=readLibrary();lib.unshift(p);writeLibrary(lib);loadProject(p.id);closeProjects();
 }
 function duplicateProject(id=projectId){
@@ -622,7 +727,7 @@ async function exportPowerPoint(){
   try{
     const pptx=new PptxCtor();
     pptx.layout='LAYOUT_WIDE';
-    pptx.author='BOARD — Strategic Canvas';
+    pptx.author='BOARD X — Strategic Canvas';
     pptx.subject=state.projectName;
     pptx.title=state.projectName;
     pptx.company='AUREON';
@@ -659,7 +764,7 @@ async function exportPowerPoint(){
     await pptx.writeFile({fileName:safeFileName(state.projectName)+'.pptx'});
   }catch(err){
     console.error(err);
-    alert('Não consegui gerar o PowerPoint. Tente novamente ou use o Backup BOARD.');
+    alert('Não consegui gerar o PowerPoint. Tente novamente ou use o Backup do BOARD X.');
   }finally{
     state.active=originalActive;state.selected=originalSelected;state.zoom=originalZoom;render();
     wrap.scrollTo(originalScroll.left,originalScroll.top);
@@ -692,6 +797,19 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPro
 $('#installBtn').onclick=async()=>{if(!deferredPrompt)return;deferredPrompt.prompt();await deferredPrompt.userChoice;deferredPrompt=null;$('#installBtn').hidden=true};
 window.addEventListener('appinstalled',()=>$('#installBtn').hidden=true);
 function updateNetwork(){const on=navigator.onLine;$('#offlineStatus').textContent=on?'● Online':'○ Offline'}window.addEventListener('online',updateNetwork);window.addEventListener('offline',updateNetwork);updateNetwork();
+try{
+  if(document.title&&/BOARD(?! X)/.test(document.title))document.title=document.title.replace(/BOARD(?! X)/,'BOARD X');
+  const brandStrong=document.querySelector('.brand-copy strong');
+  if(brandStrong&&brandStrong.textContent.trim()==='BOARD')brandStrong.textContent='BOARD X';
+  const topbar=document.querySelector('.topbar');
+  if(topbar&&!document.getElementById('portalBackLink')){
+    const back=document.createElement('a');
+    back.id='portalBackLink';back.className='portal-back';
+    back.href='https://aureon-tech.github.io/PORTAL-/';
+    back.textContent='← Portal X';back.title='Voltar ao Portal X';
+    topbar.insertBefore(back,topbar.firstChild);
+  }
+}catch(e){}
 try{load()}catch(error){
   console.error('BOARD: carregamento interrompido para proteger dados locais',error);
   saveStatus.textContent='⚠ Dados não carregados — não sobrescreva o armazenamento';
